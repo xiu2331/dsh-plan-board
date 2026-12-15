@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Branchline · Plan board",
+    "description": "A code-styled plan board with a linear time axis and branching tree paths: daily agenda, future planning, multiple roots, unlimited forks, local persistence and backup.",
+    "detail": "docs/DETAIL.md"
+  }
+}

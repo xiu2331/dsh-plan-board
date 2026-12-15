@@ -1,0 +1,8 @@
+# 枝线 · BRANCHLINE — bundle 配置层。
+# dataDir 默认是插件目录下的 data/；如需更改，在 config 里显式写 dataDir。
+# 注意：profile 覆盖 config 时是整体替换，需把想保留的字段写全。
+- insert:
+    - id: plan-board
+      name: 'dsh-plan-board'
+      config:
+        seedDemo: true

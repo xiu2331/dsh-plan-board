@@ -119,6 +119,27 @@ test('layout never overlaps two cards in the same lane', () => {
   }
 });
 
+test('manual fractional positions are preserved and do not follow auto lanes', () => {
+  const now = new Date(2026, 11, 15, 10, 0);
+  const state = createDemoState(now);
+  const today = localDateStr(now);
+  const [a, b] = state.nodes;
+  a.posX = 0.25;
+  a.posY = 4.3;
+  b.posX = -0.3;
+  b.posY = 0.6;
+  const layout = layoutTimeline(state.nodes, { today, zoom: 'day' });
+  const ia = layout.byId.get(a.id);
+  const ib = layout.byId.get(b.id);
+  assert.equal(ia.isManual, true);
+  assert.equal(ia.row, 4.3);
+  assert.equal(ib.row, 0.6);
+  assert.ok(Math.abs(ia.y - (layout.contentTop + 4.3 * layout.laneH)) < 1e-6);
+  assert.ok(Math.abs(ia.x - (28 + diffDays(layout.startDate, a.date) * layout.dayWidth + layout.dayWidth / 2 + 0.25 * layout.dayWidth)) < 1e-6);
+  assert.ok(Math.abs(ib.x - (28 + diffDays(layout.startDate, b.date) * layout.dayWidth + layout.dayWidth / 2 - 0.3 * layout.dayWidth)) < 1e-6);
+  assert.ok(layout.totalH >= ia.y + 96);
+});
+
 test('search keeps ancestors, dims them and keeps branch colors stable', () => {
   const now = new Date(2026, 11, 15, 10, 0);
   const state = createDemoState(now);

@@ -154,6 +154,20 @@ export function normalizeTags(value) {
   return tags;
 }
 
+/** Horizontal visual nudge from the nearest day column, in days [-0.5, 0.5]. */
+function asPosX(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(0.5, Math.max(-0.5, n)) : 0;
+}
+
+/** Manual fractional lane row; null keeps a node on the automatic lane packer. */
+function asPosY(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(500, Math.max(0, n));
+}
+
 function normalizeTime(value) {
   if (typeof value !== 'string') return '';
   const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
@@ -242,6 +256,8 @@ export function normalizeState(raw, options = {}) {
         typeof entry.todoId === 'string' && entry.todoId.trim() !== ''
           ? entry.todoId.trim().slice(0, LIMITS.idLength)
           : null,
+      posX: asPosX(entry.posX),
+      posY: asPosY(entry.posY),
       order: intOr(entry.order, index, 0, 1000000),
       createdAt,
       updatedAt,

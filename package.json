@@ -1,6 +1,6 @@
 {
   "name": "dsh-plan-board",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "枝线 · BRANCHLINE：以时间为轴、树状分支展开的计划看板。今日计划、未来规划、多主线与无限分叉。",

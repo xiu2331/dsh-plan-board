@@ -461,18 +461,31 @@ export function Timeline(props) {
     const py = (d.pointerY - rect.top) * (lay.totalH / rect.height);
 
     const rawCenter = px - d.grabOffsetX;
-    const dayIndex = clamp(
+    let dayIndex = clamp(
       Math.round((rawCenter - PAD_X - lay.dayWidth / 2) / lay.dayWidth),
       0,
       lay.dayCount - 1,
     );
     let dropDate = addDaysStr(lay.startDate, dayIndex);
+    const columnCenter = PAD_X + (dayIndex + 0.5) * lay.dayWidth;
+    let posX = clamp((rawCenter - columnCenter) / lay.dayWidth, -0.5, 0.5);
+    let centerX = columnCenter + posX * lay.dayWidth;
+    let topY = clamp(
+      py - d.grabOffsetY,
+      lay.contentTop,
+      Math.max(lay.contentTop, lay.totalH - NODE_H - 12),
+    );
+    let posY = clamp((topY - lay.contentTop) / lay.laneH, 0, 500);
+    topY = lay.contentTop + posY * lay.laneH;
+
     const copy = d.mode === 'copy';
-    const canReparent = d.sourceIds.length === 1;
+    // Free placement is the default. Re-parenting is explicit: Alt-drag a
+    // single block onto another, or Ctrl-drag a copy onto it.
+    const canAttach = d.sourceIds.length === 1 && (copy || d.altKey);
     let hoverTargetId = null;
     let valid = true;
 
-    if (canReparent) {
+    if (canAttach) {
       const exclude = copy ? null : d.sourceSet;
       const hit = lay.items.find(
         (entry) =>
@@ -491,13 +504,43 @@ export function Timeline(props) {
     let target = null;
     if (hoverTargetId && valid) {
       target = lay.byId.get(hoverTargetId) ?? null;
-      if (target) dropDate = target.date;
+      if (target) {
+        dropDate = target.date;
+        posX = Number.isFinite(target.posX) ? target.posX : 0;
+        const targetRow = Number.isFinite(target.row) ? target.row : 0;
+        dayIndex = clamp(diffDays(lay.startDate, dropDate), 0, lay.dayCount - 1);
+        centerX = PAD_X + (dayIndex + 0.5) * lay.dayWidth + posX * lay.dayWidth;
+        posY = clamp(targetRow + 1, 0, 500);
+        // Pick the first free row under the target instead of covering its
+        // existing children when several branches share the same date.
+        for (let tries = 0; tries < 80 && posY < 500; tries += 1) {
+          const candidateY = lay.contentTop + posY * lay.laneH;
+          const occupied = lay.items.some(
+            (entry) =>
+              entry.id !== target.id &&
+              !(d.sourceSet && d.sourceSet.has(entry.id)) &&
+              Math.abs(entry.x - centerX) < NODE_W - 4 &&
+              Math.abs(entry.y - candidateY) < NODE_H + 6,
+          );
+          if (!occupied) break;
+          posY = clamp(posY + 1, 0, 500);
+        }
+        topY = lay.contentTop + posY * lay.laneH;
+      }
     }
 
     const finalDayIndex = clamp(diffDays(lay.startDate, dropDate), 0, lay.dayCount - 1);
-    const centerX = PAD_X + finalDayIndex * lay.dayWidth + lay.dayWidth / 2;
-    const topY = clamp(py - d.grabOffsetY, HEADER_H + 2, Math.max(HEADER_H + 2, lay.totalH - NODE_H - 2));
     const deltaDays = diffDays(d.anchor.date, dropDate);
+    const anchorOldDay = diffDays(lay.startDate, d.anchor.date) + (Number.isFinite(d.anchor.posX) ? d.anchor.posX : 0);
+    const deltaVisualDays = finalDayIndex + posX - anchorOldDay;
+    const oldAnchorRow =
+      Number.isFinite(d.sourceRows?.[d.anchorId])
+        ? d.sourceRows[d.anchorId]
+        : Number.isFinite(d.anchor.posY)
+          ? d.anchor.posY
+          : 0;
+    const deltaRows = posY - oldAnchorRow;
+    const changed = Math.abs(deltaVisualDays) > 1e-6 || Math.abs(deltaRows) > 1e-6;
 
     return {
       mode: d.mode,
@@ -508,8 +551,13 @@ export function Timeline(props) {
       color: d.anchor.color,
       x: centerX - NODE_W / 2,
       y: topY,
+      posX,
+      posY,
+      row: posY,
       date: dropDate,
       deltaDays,
+      deltaRows,
+      changed,
       targetId: valid && target ? target.id : null,
       hoverTargetId,
       targetTitle: target?.title ?? '',
@@ -553,6 +601,18 @@ export function Timeline(props) {
       grabOffsetY: py - anchor.y,
       descendants: collectDescendantIds(nodes, [item.id]),
       preview: null,
+      altKey: Boolean(event.altKey),
+      sourceRows: Object.fromEntries(
+        sourceIds.map((id) => {
+          const placed = lay.byId.get(id);
+          return [id, placed && Number.isFinite(placed.row) ? placed.row : 0];
+        }),
+      ),
+      pinAll: lay.items.map((entry) => ({
+        id: entry.id,
+        row: Number.isFinite(entry.row) ? entry.row : 0,
+        posX: Number.isFinite(entry.posX) ? entry.posX : 0,
+      })),
     };
     dragRef.current = d;
 
@@ -596,6 +656,7 @@ export function Timeline(props) {
         d.mode = nextMode;
         setDragCursor(nextMode);
       }
+      d.altKey = Boolean(ev.altKey);
       const preview = buildPreview(d);
       if (!preview) return;
       d.preview = preview;
@@ -626,12 +687,7 @@ export function Timeline(props) {
       if (!preview || !preview.valid) return;
 
       if (preview.mode === 'move') {
-        if (preview.sourceIds.length === 1) {
-          const sameParent = (preview.targetId ?? d.anchor.parentId) === d.anchor.parentId;
-          if (preview.deltaDays === 0 && sameParent) return;
-        } else if (preview.deltaDays === 0) {
-          return;
-        }
+        if (!preview.targetId && !preview.changed) return;
       }
 
       const result = onDropNodes({
@@ -641,6 +697,10 @@ export function Timeline(props) {
         date: preview.date,
         deltaDays: preview.deltaDays,
         targetId: preview.targetId,
+        posX: preview.posX,
+        posY: preview.posY,
+        sourceRows: d.sourceRows,
+        pinAll: d.pinAll,
       });
       if (!result) return;
       if (preview.mode === 'copy' && result.createdIds?.length) {
@@ -737,7 +797,11 @@ export function Timeline(props) {
     if (!drag.valid) dragHintText = tr(t, 'drag.invalidChild');
     else if (drag.targetId) dragHintText = tr(t, 'drag.asChild', { title: drag.targetTitle });
     else if (drag.mode === 'copy') dragHintText = tr(t, 'drag.dropTo', { date: drag.date });
-    else if (drag.count > 1) dragHintText = tr(t, 'drag.shift', { delta: formatDelta(drag.deltaDays) });
+    else if (drag.count > 1)
+      dragHintText =
+        drag.deltaDays === 0
+          ? tr(t, 'drag.freeGroup')
+          : tr(t, 'drag.shift', { delta: formatDelta(drag.deltaDays) });
     else dragHintText = tr(t, 'drag.dropTo', { date: drag.date });
   }
 

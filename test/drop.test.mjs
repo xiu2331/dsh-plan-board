@@ -243,3 +243,85 @@ test('copy suffix respects the title length limit', () => {
   assert.ok(copy.title.length <= 160);
   assert.ok(copy.title.endsWith('（副本）'));
 });
+
+test('free move pins the dragged node at its fractional canvas position and pins peers', () => {
+  const { state, makeMine, experience } = fixture();
+  const result = applyNodeDrop(
+    state,
+    {
+      mode: 'move',
+      anchorId: makeMine.id,
+      sourceIds: [makeMine.id],
+      date: TODAY,
+      posX: 0.3,
+      posY: 2.4,
+      sourceRows: { [makeMine.id]: 0 },
+      pinAll: [
+        { id: makeMine.id, row: 0, posX: 0 },
+        { id: experience.id, row: 2, posX: 0 },
+      ],
+      targetId: null,
+    },
+    { now: NOW },
+  );
+  const moved = result.state.nodes.find((n) => n.id === makeMine.id);
+  const peer = result.state.nodes.find((n) => n.id === experience.id);
+  assert.equal(moved.date, TODAY);
+  assert.equal(moved.posX, 0.3);
+  assert.equal(moved.posY, 2.4);
+  assert.equal(moved.parentId, makeMine.parentId);
+  assert.equal(peer.posY, 2, 'other visible nodes keep their current row');
+});
+
+test('free group move keeps relative date and row offsets', () => {
+  const { state, branchA, branchB } = fixture();
+  const result = applyNodeDrop(
+    state,
+    {
+      mode: 'move',
+      anchorId: branchA.id,
+      sourceIds: [branchA.id, branchB.id],
+      date: addDaysStr(branchA.date, 1),
+      posX: 0.25,
+      posY: 2,
+      sourceRows: { [branchA.id]: 1.25, [branchB.id]: 2.5 },
+      targetId: null,
+    },
+    { now: NOW },
+  );
+  const a = result.state.nodes.find((n) => n.id === branchA.id);
+  const b = result.state.nodes.find((n) => n.id === branchB.id);
+  assert.equal(a.date, addDaysStr(branchA.date, 1));
+  assert.equal(a.posX, 0.25);
+  assert.equal(a.posY, 2);
+  assert.equal(b.date, addDaysStr(branchB.date, 1));
+  assert.ok(Math.abs(b.posX - 0.25) < 1e-9);
+  assert.ok(Math.abs(b.posY - 3.25) < 1e-9);
+  assert.equal(b.parentId, branchB.parentId);
+});
+
+test('free copy keeps relative row offset and never shares a todo link', () => {
+  const { state, makeMine } = fixture();
+  const original = state.nodes.find((n) => n.id === makeMine.id);
+  original.todoId = 'todo-x';
+  const result = applyNodeDrop(
+    state,
+    {
+      mode: 'copy',
+      anchorId: makeMine.id,
+      sourceIds: [makeMine.id],
+      date: makeMine.date,
+      posX: 0.15,
+      posY: 3.5,
+      sourceRows: { [makeMine.id]: 2.75 },
+      targetId: null,
+    },
+    { now: NOW, copySuffix: '（副本）', makeNodeId: ids() },
+  );
+  const copy = result.state.nodes.find((n) => n.id === result.createdIds[0]);
+  assert.equal(copy.date, makeMine.date);
+  assert.ok(Math.abs(copy.posX - 0.15) < 1e-9);
+  assert.equal(copy.posY, 3.5);
+  assert.equal(copy.todoId, null);
+  assert.equal(result.state.nodes.find((n) => n.id === makeMine.id).todoId, 'todo-x');
+});

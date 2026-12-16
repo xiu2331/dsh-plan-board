@@ -930,7 +930,7 @@ export function PlanBoard({ t }) {
               <span>PLAN BOARD</span>
               <i>//</i>
               <span>BRANCHLINE</span>
-              <em>v0.4</em>
+              <em>v0.5</em>
             </div>
             <h1>
               {tr(t, 'app.title')}

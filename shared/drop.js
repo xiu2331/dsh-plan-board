@@ -21,7 +21,28 @@ import {
   diffDays,
   isValidDateStr,
   makeId,
+  parseDateStr,
 } from './model.js';
+
+const DAY_MS = 86400000;
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function dateOrdinal(value) {
+  const date = parseDateStr(value);
+  if (!date) return 0;
+  return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS);
+}
+
+function dateFromOrdinal(ordinal) {
+  const date = new Date(Math.round(ordinal) * DAY_MS);
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 function appendCopySuffix(title, suffix) {
   if (!suffix) return title;
@@ -58,6 +79,35 @@ export function applyNodeDrop(state, payload, options = {}) {
   const requestedTarget = typeof payload.targetId === 'string' && payload.targetId !== ''
     ? state.nodes.find((node) => node.id === payload.targetId && node.planId === anchor.planId)
     : null;
+  const freePlace = Number.isFinite(payload.posX) && Number.isFinite(payload.posY);
+  const targetPosX = freePlace ? clamp(payload.posX, -0.5, 0.5) : 0;
+  const targetPosY = freePlace ? clamp(payload.posY, 0, 500) : null;
+  const sourceRows =
+    payload.sourceRows && typeof payload.sourceRows === 'object' ? payload.sourceRows : null;
+  const pinEntries = freePlace && Array.isArray(payload.pinAll)
+    ? new Map(
+        payload.pinAll
+          .filter((entry) => entry && typeof entry.id === 'string' && Number.isFinite(entry.row))
+          .map((entry) => [entry.id, entry]),
+      )
+    : null;
+
+  function sourceRow(id) {
+    if (!sourceRows) return null;
+    const value = sourceRows[id];
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function pinIfNeeded(node) {
+    if (!pinEntries || node.planId !== anchor.planId || Number.isFinite(node.posY)) return node;
+    const entry = pinEntries.get(node.id);
+    if (!entry) return node;
+    return {
+      ...node,
+      posX: Number.isFinite(node.posX) ? node.posX : 0,
+      posY: clamp(entry.row, 0, 500),
+    };
+  }
 
   if (mode === 'move') {
     let target = null;
@@ -67,7 +117,38 @@ export function applyNodeDrop(state, payload, options = {}) {
     }
 
     let updatedNodes;
-    if (sourceNodes.length === 1) {
+    if (freePlace) {
+      const anchorOldOrdinal = dateOrdinal(anchor.date) + (Number.isFinite(anchor.posX) ? anchor.posX : 0);
+      const anchorFinalOrdinal = dateOrdinal(payload.date) + targetPosX;
+      const deltaOrdinal = anchorFinalOrdinal - anchorOldOrdinal;
+      const oldAnchorRow = sourceRow(anchor.id) ?? (Number.isFinite(anchor.posY) ? anchor.posY : 0);
+      const deltaRows = targetPosY - oldAnchorRow;
+      updatedNodes = state.nodes.map((node) => {
+        let next = pinIfNeeded(node);
+        if (!sourceSet.has(node.id)) return next;
+        if (node.id === anchor.id) {
+          return {
+            ...next,
+            date: payload.date,
+            posX: targetPosX,
+            posY: targetPosY,
+            parentId: target ? target.id : node.parentId,
+            updatedAt: stamp,
+          };
+        }
+        const oldOrdinal = dateOrdinal(node.date) + (Number.isFinite(node.posX) ? node.posX : 0);
+        const newOrdinal = oldOrdinal + deltaOrdinal;
+        const dayOrdinal = Math.round(newOrdinal);
+        const oldRow = sourceRow(node.id) ?? (Number.isFinite(node.posY) ? node.posY : oldAnchorRow);
+        return {
+          ...next,
+          date: dateFromOrdinal(dayOrdinal),
+          posX: clamp(newOrdinal - dayOrdinal, -0.5, 0.5),
+          posY: clamp(oldRow + deltaRows, 0, 500),
+          updatedAt: stamp,
+        };
+      });
+    } else if (sourceNodes.length === 1) {
       const date = target ? target.date : fallbackDate;
       const parentId = target ? target.id : anchor.parentId;
       updatedNodes = state.nodes.map((node) =>
@@ -95,16 +176,40 @@ export function applyNodeDrop(state, payload, options = {}) {
   for (const node of state.nodes) {
     if (node.planId === anchor.planId && node.order > maxOrder) maxOrder = node.order;
   }
+  let copyAnchorDeltaOrdinal = 0;
+  let copyAnchorDeltaRows = 0;
+  if (freePlace) {
+    const anchorOldOrdinal = dateOrdinal(anchor.date) + (Number.isFinite(anchor.posX) ? anchor.posX : 0);
+    const anchorFinalOrdinal = dateOrdinal(payload.date) + targetPosX;
+    copyAnchorDeltaOrdinal = anchorFinalOrdinal - anchorOldOrdinal;
+    const oldAnchorRow = sourceRow(anchor.id) ?? (Number.isFinite(anchor.posY) ? anchor.posY : 0);
+    copyAnchorDeltaRows = targetPosY - oldAnchorRow;
+  }
+  const baseNodes = freePlace ? state.nodes.map(pinIfNeeded) : state.nodes;
   const copies = sourceNodes.map((node, index) => {
     const parentId = idMap.get(node.parentId) ?? node.parentId;
     const nextParentId = singleTarget ? singleTarget.id : parentId;
     const date = singleTarget ? singleTarget.date : addDaysStr(node.date, deltaDays);
+    let posX = node.posX ?? 0;
+    let posY = node.posY ?? null;
+    let finalDate = date;
+    if (freePlace) {
+      const oldOrdinal = dateOrdinal(node.date) + (Number.isFinite(node.posX) ? node.posX : 0);
+      const newOrdinal = oldOrdinal + copyAnchorDeltaOrdinal;
+      const dayOrdinal = Math.round(newOrdinal);
+      finalDate = dateFromOrdinal(dayOrdinal);
+      posX = clamp(newOrdinal - dayOrdinal, -0.5, 0.5);
+      const oldRow = sourceRow(node.id) ?? (Number.isFinite(node.posY) ? node.posY : 0);
+      posY = clamp(oldRow + copyAnchorDeltaRows, 0, 500);
+    }
     return {
       ...node,
       id: idMap.get(node.id),
       parentId: nextParentId,
       title: appendCopySuffix(node.title, copySuffix),
-      date,
+      date: finalDate,
+      posX,
+      posY,
       todoId: null,
       order: maxOrder + 1 + index,
       createdAt: stamp,
@@ -112,7 +217,7 @@ export function applyNodeDrop(state, payload, options = {}) {
     };
   });
   return {
-    state: { ...state, nodes: [...state.nodes, ...copies] },
+    state: { ...state, nodes: [...baseNodes, ...copies] },
     mode,
     createdIds: copies.map((node) => node.id),
     movedIds: [],

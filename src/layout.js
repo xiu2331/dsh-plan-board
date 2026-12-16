@@ -151,76 +151,114 @@ export function layoutTimeline(nodes, options = {}) {
     return count;
   }
 
-  // 2) Greedy lane packing in preorder (parent before children).
-  const laneItems = [];
-  const placedById = new Map();
-  const items = [];
+  // 2) Placement. Manually placed nodes keep their exact fractional position;
+  // unplaced nodes are packed neatly around them without moving them.
+  const CONTENT_TOP = HEADER_H + 12;
+  const EXTRA_ROWS = 4;
+  const preorder = [];
   const hiddenCounts = new Map();
-  let laneCount = 0;
 
-  function xOf(node) {
-    return PAD_X + diffDays(startDate, node.date) * dayWidth + dayWidth / 2;
-  }
-
-  function laneFits(laneIndex, x) {
-    const occupants = laneItems[laneIndex];
-    if (!occupants) return true;
-    for (const other of occupants) {
-      if (Math.abs(other.x - x) < NODE_W + NODE_GAP) return false;
-    }
-    return true;
-  }
-
-  function pickLane(node, x, parentItem) {
-    if (parentItem) {
-      const order = [parentItem.lane];
-      for (let distance = 1; distance <= laneCount; distance += 1) {
-        order.push(parentItem.lane + distance);
-        order.push(parentItem.lane - distance);
-      }
-      for (const candidate of order) {
-        if (candidate < 0 || candidate >= laneCount) continue;
-        if (laneFits(candidate, x)) return candidate;
-      }
-      return laneCount;
-    }
-    for (let candidate = 0; candidate < laneCount; candidate += 1) {
-      if (laneFits(candidate, x)) return candidate;
-    }
-    return laneCount;
-  }
-
-  function visit(node, parentItem) {
+  function collect(node) {
     if (!keep.has(node.id)) return;
     const hiddenCount = collapseEnabled && collapsed.has(node.id) ? countDescendants(node) : 0;
     if (hiddenCount > 0) hiddenCounts.set(node.id, hiddenCount);
+    preorder.push({ node, hiddenCount });
+    if (collapseEnabled && collapsed.has(node.id)) return;
+    const children = (childrenOf.get(node.id) ?? []).filter((child) => keep.has(child.id));
+    for (const child of children) collect(child);
+  }
+  for (const root of rootsAll) collect(root);
+
+  function xOf(node) {
+    const nudge = Number.isFinite(node.posX) ? node.posX : 0;
+    return PAD_X + diffDays(startDate, node.date) * dayWidth + dayWidth / 2 + nudge * dayWidth;
+  }
+
+  function makeItem(entry, row) {
+    const { node, hiddenCount } = entry;
     const x = xOf(node);
-    const lane = pickLane(node, x, parentItem);
-    if (lane >= laneCount) {
-      laneCount = lane + 1;
-      laneItems[lane] = [];
-    }
-    const item = {
+    return {
       ...node,
-      lane,
+      lane: Math.max(0, Math.round(row)),
+      row,
       color: colors.get(node.id) ?? PLAN_COLORS[0],
       x,
-      y: HEADER_H + 12 + lane * laneH,
+      y: CONTENT_TOP + row * laneH,
       left: x - NODE_W / 2,
       hiddenCount,
       hasChildren: (childrenOf.get(node.id)?.length ?? 0) > 0,
       childCount: childrenOf.get(node.id)?.length ?? 0,
       isOverdue: node.status !== 'done' && node.status !== 'paused' && node.date < today,
       isDirect: direct === null ? true : direct.has(node.id),
+      isManual: Number.isFinite(node.posY),
     };
-    laneItems[lane].push(item);
-    placedById.set(node.id, item);
-    items.push(item);
-    if (collapseEnabled && collapsed.has(node.id)) return;
-    const children = (childrenOf.get(node.id) ?? []).filter((child) => keep.has(child.id));
-    for (const child of children) visit(child, item);
   }
-  for (const root of rootsAll) visit(root, null);
+
+  const placedById = new Map();
+  const placed = [];
+  const pendingAuto = [];
+
+  // Pinned nodes first so automatic nodes can avoid colliding with them.
+  for (const entry of preorder) {
+    if (Number.isFinite(entry.node.posY)) {
+      const row = Math.min(500, Math.max(0, entry.node.posY));
+      const item = makeItem(entry, row);
+      placedById.set(item.id, item);
+      placed.push(item);
+    } else {
+      pendingAuto.push(entry);
+    }
+  }
+
+  function collidesAt(x, y) {
+    for (const other of placed) {
+      if (Math.abs(other.x - x) < NODE_W + NODE_GAP) {
+        if (y < other.y + NODE_H + 8 && y + NODE_H + 8 > other.y) return true;
+      }
+    }
+    return false;
+  }
+
+  let autoLaneCount = 0;
+  const MAX_AUTO_ROWS = 200;
+  for (const entry of pendingAuto) {
+    const { node } = entry;
+    const x = xOf(node);
+    const parentItem = node.parentId ? placedById.get(node.parentId) : null;
+    const candidates = [];
+    if (parentItem && Number.isFinite(parentItem.row)) {
+      const base = Math.max(0, Math.round(parentItem.row));
+      candidates.push(base);
+      for (let distance = 1; candidates.length < MAX_AUTO_ROWS; distance += 1) {
+        candidates.push(base + distance);
+        if (base - distance >= 0) candidates.push(base - distance);
+      }
+    } else {
+      for (let lane = 0; lane < MAX_AUTO_ROWS; lane += 1) candidates.push(lane);
+    }
+    let row = null;
+    for (const candidate of candidates) {
+      if (candidate < 0) continue;
+      if (!collidesAt(x, CONTENT_TOP + candidate * laneH)) {
+        row = candidate;
+        break;
+      }
+    }
+    if (row === null) {
+      for (const other of placed) row = Math.max(row ?? 0, Math.ceil(other.row) + 1);
+      row = row ?? 0;
+    }
+    const item = makeItem(entry, row);
+    placedById.set(item.id, item);
+    placed.push(item);
+    autoLaneCount = Math.max(autoLaneCount, row + 1);
+  }
+
+  const items = [];
+  for (const entry of preorder) {
+    const item = placedById.get(entry.node.id);
+    if (item) items.push(item);
+  }
 
   // 3) Edges between placed parent/child pairs.
   const edges = [];
@@ -243,7 +281,11 @@ export function layoutTimeline(nodes, options = {}) {
     });
   }
 
-  const totalH = HEADER_H + 24 + Math.max(1, laneCount) * laneH + 12;
+  let occupiedRows = autoLaneCount;
+  for (const item of placed) occupiedRows = Math.max(occupiedRows, Math.ceil(item.row + 1 - 1e-9));
+  const laneCount = Math.max(1, occupiedRows);
+  const canvasRows = laneCount + EXTRA_ROWS;
+  const totalH = CONTENT_TOP + canvasRows * laneH + 12;
   return {
     items,
     edges,
@@ -262,13 +304,17 @@ export function layoutTimeline(nodes, options = {}) {
     todayX,
     dayWidth,
     laneH,
+    contentTop: CONTENT_TOP,
+    freeRows: EXTRA_ROWS,
+    canvasRows,
     zoom,
     headerH: HEADER_H,
     nodeW: NODE_W,
     nodeH: NODE_H,
     visibleCount: items.length,
     hasActiveFilter: direct !== null,
-    laneCount: Math.max(1, laneCount),
+    laneCount,
+    manualCount: placed.filter((item) => item.isManual).length,
   };
 }
 

@@ -12,7 +12,18 @@ const STATUS_DOT = {
   paused: 'var(--pb-warn)',
 };
 
-export function NodeEditor({ t, mode, node, nodes, onSave, onDelete, onClose }) {
+export function NodeEditor({
+  t,
+  mode,
+  node,
+  nodes,
+  todoTasks = [],
+  linkedTodo = null,
+  todosAvailable = false,
+  onSave,
+  onDelete,
+  onClose,
+}) {
   const isNew = mode === 'new';
   const [title, setTitle] = React.useState(node.title ?? '');
   const [date, setDate] = React.useState(node.date ?? '');
@@ -26,6 +37,11 @@ export function NodeEditor({ t, mode, node, nodes, onSave, onDelete, onClose }) 
   const [note, setNote] = React.useState(node.note ?? '');
   const [parentId, setParentId] = React.useState(node.parentId ?? '');
   const [error, setError] = React.useState('');
+  const [todoIntent, setTodoIntent] = React.useState(
+    node.todoId ? (linkedTodo ? 'keep' : 'unlink') : 'none',
+  );
+  const [linkTodoId, setLinkTodoId] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
 
   const parentTitle = node.parentId ? nodes.find((entry) => entry.id === node.parentId)?.title : '';
   const blocked = invalidParentIds(nodes, node.id ?? null);
@@ -51,7 +67,7 @@ export function NodeEditor({ t, mode, node, nodes, onSave, onDelete, onClose }) 
     else if (status === 'done') setStatus('active');
   }
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
     const cleanTitle = title.trim();
     if (cleanTitle === '') {
@@ -63,20 +79,31 @@ export function NodeEditor({ t, mode, node, nodes, onSave, onDelete, onClose }) 
       return;
     }
     const estimateNumber = Number(estimate);
-    onSave({
-      ...node,
-      title: cleanTitle.slice(0, LIMITS.title),
-      date,
-      time: time.slice(0, 5),
-      status,
-      priority,
-      progress: status === 'done' ? 100 : Math.min(100, Math.max(0, Math.round(progress))),
-      estimate: Number.isFinite(estimateNumber) && estimateNumber > 0 ? Math.round(estimateNumber) : 0,
-      branchLabel: branchLabel.trim().slice(0, LIMITS.branchLabel),
-      tags: normalizeTags(tagsText),
-      note: note.slice(0, LIMITS.note),
-      parentId: parentId || null,
-    });
+    setBusy(true);
+    let ok = false;
+    let failure = '';
+    try {
+      ok = await onSave({
+        ...node,
+        title: cleanTitle.slice(0, LIMITS.title),
+        date,
+        time: time.slice(0, 5),
+        status,
+        priority,
+        progress: status === 'done' ? 100 : Math.min(100, Math.max(0, Math.round(progress))),
+        estimate: Number.isFinite(estimateNumber) && estimateNumber > 0 ? Math.round(estimateNumber) : 0,
+        branchLabel: branchLabel.trim().slice(0, LIMITS.branchLabel),
+        tags: normalizeTags(tagsText),
+        note: note.slice(0, LIMITS.note),
+        parentId: parentId || null,
+      }, { mode: todoIntent, todoId: todoIntent === 'link' ? linkTodoId : null });
+    } catch (saveError) {
+      failure = String(saveError?.message ?? saveError);
+    }
+    if (ok === false) {
+      setBusy(false);
+      setError(failure || tr(t, 'todo.saveFailed'));
+    }
   }
 
   function remove() {
@@ -90,19 +117,19 @@ export function NodeEditor({ t, mode, node, nodes, onSave, onDelete, onClose }) 
   const footer = (
     <>
       {!isNew ? (
-        <button type="button" className="pb-btn pb-btn--danger pb-btn--ghost" onClick={remove}>
+        <button type="button" className="pb-btn pb-btn--danger pb-btn--ghost" onClick={remove} disabled={busy}>
           <Icon name="trash" size={15} />
           {tr(t, 'editor.delete')}
         </button>
       ) : null}
       <span className="pb-modal__spacer" />
       <span className="pb-modal__tip">{tr(t, 'editor.tip')}</span>
-      <button type="button" className="pb-btn pb-btn--ghost" onClick={onClose}>
+      <button type="button" className="pb-btn pb-btn--ghost" onClick={onClose} disabled={busy}>
         {tr(t, 'action.cancel')}
       </button>
-      <button type="submit" form="pb-node-form" className="pb-btn pb-btn--primary">
+      <button type="submit" form="pb-node-form" className="pb-btn pb-btn--primary" disabled={busy}>
         <Icon name="check" size={15} />
-        {tr(t, 'action.save')}
+        {busy ? tr(t, 'todo.saving') : tr(t, 'action.save')}
       </button>
     </>
   );
@@ -285,6 +312,93 @@ export function NodeEditor({ t, mode, node, nodes, onSave, onDelete, onClose }) 
             onChange={(event) => setNote(event.target.value)}
           />
         </label>
+
+        <div className="pb-field pb-field--todo">
+          <span className="pb-field__label">
+            <Icon name="link" size={12} />
+            {tr(t, 'todo.fieldLabel')}
+          </span>
+          {linkedTodo && todoIntent !== 'unlink' ? (
+            <div className="pb-todoLinked">
+              <span className="pb-todoLinked__badge">
+                <Icon name="link" size={13} />
+                {tr(t, 'todo.linkedBadge')}
+              </span>
+              <div className="pb-todoLinked__body">
+                <strong>{linkedTodo.title}</strong>
+                <small>
+                  {linkedTodo.completed ? tr(t, 'todo.completed') : tr(t, 'todo.active')}
+                  {' · '}
+                  {linkedTodo.dueDate || tr(t, 'todo.noDue')}
+                  {linkedTodo.dueTime ? ` ${linkedTodo.dueTime}` : ''}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="pb-btn pb-btn--ghost pb-btn--small"
+                onClick={() => setTodoIntent('unlink')}
+              >
+                {tr(t, 'todo.unlink')}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="pb-todoAttach">
+                <select
+                  className="pb-input pb-select"
+                  value={todoIntent === 'link' ? linkTodoId : ''}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (next) {
+                      setTodoIntent('link');
+                      setLinkTodoId(next);
+                    } else {
+                      setTodoIntent(node.todoId ? 'unlink' : 'none');
+                      setLinkTodoId('');
+                    }
+                  }}
+                >
+                  <option value="">{tr(t, 'todo.none')}</option>
+                  {todoTasks.map((task) => (
+                    <option key={task.id} value={task.id}>
+                      {task.title}
+                      {task.dueDate ? ` · ${task.dueDate}` : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={`pb-btn pb-btn--small ${todoIntent === 'create' ? 'pb-btn--primary' : 'pb-btn--soft'}`}
+                  disabled={!todosAvailable}
+                  onClick={() => {
+                    setTodoIntent('create');
+                    setLinkTodoId('');
+                  }}
+                >
+                  <Icon name="plus" size={13} />
+                  {todoIntent === 'create' ? tr(t, 'todo.willCreate') : tr(t, 'todo.create')}
+                </button>
+              </div>
+              {todoIntent === 'unlink' && linkedTodo ? (
+                <small className="pb-field__hint">
+                  {tr(t, 'todo.unlinkHint')}{' '}
+                  <button type="button" className="pb-todoLinkBtn" onClick={() => setTodoIntent('keep')}>
+                    {tr(t, 'todo.keep')}
+                  </button>
+                </small>
+              ) : null}
+              {todoIntent === 'link' && linkTodoId ? (
+                <small className="pb-field__hint">{tr(t, 'todo.linkHint')}</small>
+              ) : null}
+              {todoIntent === 'create' ? (
+                <small className="pb-field__hint">{tr(t, 'todo.createHint')}</small>
+              ) : null}
+              {!todosAvailable ? (
+                <small className="pb-field__hint pb-field__hint--warn">{tr(t, 'todo.unavailableShort')}</small>
+              ) : null}
+            </>
+          )}
+        </div>
       </form>
     </Modal>
   );

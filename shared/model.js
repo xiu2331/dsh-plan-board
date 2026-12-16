@@ -238,6 +238,10 @@ export function normalizeState(raw, options = {}) {
       branchLabel: cleanSingleLine(entry.branchLabel, LIMITS.branchLabel),
       tags: normalizeTags(entry.tags),
       note: cleanMultiline(entry.note, LIMITS.note),
+      todoId:
+        typeof entry.todoId === 'string' && entry.todoId.trim() !== ''
+          ? entry.todoId.trim().slice(0, LIMITS.idLength)
+          : null,
       order: intOr(entry.order, index, 0, 1000000),
       createdAt,
       updatedAt,

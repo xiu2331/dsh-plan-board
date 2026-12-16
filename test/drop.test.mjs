@@ -126,6 +126,9 @@ test('group move ignores target re-parenting', () => {
 
 test('ctrl-drag copy keeps the original, appends suffix and creates a new sibling', () => {
   const { state, makeMine } = fixture();
+  makeMine.todoId = 'todo-linked';
+  const originalNode = state.nodes.find((n) => n.id === makeMine.id);
+  originalNode.todoId = 'todo-linked';
   const date = addDaysStr(makeMine.date, 3);
   const result = applyNodeDrop(
     state,
@@ -141,6 +144,8 @@ test('ctrl-drag copy keeps the original, appends suffix and creates a new siblin
   assert.equal(copy.status, makeMine.status);
   assert.deepEqual(copy.tags, makeMine.tags);
   assert.equal(original.date, makeMine.date);
+  assert.equal(copy.todoId, null, 'a copied block must not share the original todo link');
+  assert.equal(original.todoId, 'todo-linked');
   assert.equal(result.state.nodes.length, state.nodes.length + 1);
   assert.equal(copy.order, Math.max(...state.nodes.filter((n) => n.planId === makeMine.planId).map((n) => n.order)) + 1);
 });

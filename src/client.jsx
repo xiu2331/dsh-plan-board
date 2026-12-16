@@ -25,6 +25,37 @@ window.__ModuleLoader__.load({
   factory(require) {
     const ReactRuntime = require('react');
     setReact(ReactRuntime);
+    class PlanBoardBoundary extends ReactRuntime.Component {
+      constructor(props) {
+        super(props);
+        this.state = { error: null };
+      }
+      static getDerivedStateFromError(error) {
+        return { error };
+      }
+      componentDidCatch(error, info) {
+        // Keep the stack discoverable in the console without blanking the host.
+        console.error('dsh-plan-board render error', error, info);
+      }
+      render() {
+        if (this.state.error) {
+          return ReactRuntime.createElement(
+            'pre',
+            {
+              style: {
+                margin: '24px',
+                padding: '16px',
+                whiteSpace: 'pre-wrap',
+                color: '#fca5a5',
+                font: '12px/1.6 monospace',
+              },
+            },
+            `dsh-plan-board render error:\n${String(this.state.error?.stack || this.state.error)}`,
+          );
+        }
+        return ReactRuntime.createElement(PlanBoard, this.props);
+      }
+    }
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
@@ -41,7 +72,7 @@ window.__ModuleLoader__.load({
           ),
         );
         ctx.slots.inject('main', () =>
-          ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, PlanBoard),
+          ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, PlanBoardBoundary),
         );
       },
     };

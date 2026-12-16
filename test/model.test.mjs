@@ -57,6 +57,21 @@ test('normalizeTags trims, dedupes and caps tags', () => {
   assert.equal(normalizeTags(many).length, 12);
 });
 
+test('normalizeState keeps a linked todoId and defaults missing links to null', () => {
+  const state = normalizeState(
+    {
+      plans: [{ id: 'p1', title: 'Plan' }],
+      nodes: [
+        { id: 'a', planId: 'p1', title: 'A', todoId: '  todo-123  ', date: '2026-12-16' },
+        { id: 'b', planId: 'p1', title: 'B', todoId: '', date: '2026-12-16' },
+      ],
+    },
+    { now: new Date(2026, 11, 16) },
+  );
+  assert.equal(state.nodes.find((n) => n.id === 'a').todoId, 'todo-123');
+  assert.equal(state.nodes.find((n) => n.id === 'b').todoId, null);
+});
+
 test('demo seed has two roots, three forks and a non-trivial fork', () => {
   const now = new Date(2026, 11, 15, 10, 0);
   const state = createDemoState(now);

@@ -6,7 +6,9 @@ import { TodayStrip } from './TodayStrip.jsx';
 import { Timeline } from './Timeline.jsx';
 import { NodeEditor } from './NodeEditor.jsx';
 import { PlanEditor } from './PlanEditor.jsx';
+import { TodoPanel } from './TodoPanel.jsx';
 import { NS, tr } from './i18n.js';
+import { todoApi } from './todoApi.js';
 import {
   LIMITS,
   PLAN_COLORS,
@@ -18,6 +20,27 @@ import {
 import { applyNodeDrop } from '../shared/drop.js';
 
 const HISTORY_LIMIT = 50;
+
+const NODE_TO_TODO_PRIORITY = { urgent: 'p1', high: 'p2', normal: 'p3', low: 'p4' };
+const TODO_TO_NODE_PRIORITY = { p1: 'urgent', p2: 'high', p3: 'normal', p4: 'low' };
+
+function cleanTodoTitle(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.title);
+}
+
+function cleanTodoNote(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n').trim().slice(0, LIMITS.note);
+}
+
+function nodeToTodoPatch(values) {
+  return {
+    title: values.title,
+    note: values.note ?? '',
+    dueDate: values.date || null,
+    dueTime: values.time || null,
+    priority: NODE_TO_TODO_PRIORITY[values.priority] ?? 'p3',
+  };
+}
 
 function nextOrder(nodes, planId) {
   let max = -1;
@@ -64,7 +87,12 @@ export function PlanBoard({ t }) {
   const [toast, setToast] = React.useState(null);
   const [now, setNow] = React.useState(() => new Date());
   const [history, setHistory] = React.useState({ undo: 0, redo: 0 });
+  const [expanded, setExpanded] = React.useState(false);
+  const [todayCollapsed, setTodayCollapsed] = React.useState(true);
+  const [todoOpen, setTodoOpen] = React.useState(false);
+  const [todos, setTodos] = React.useState({ status: 'idle', tasks: [], projects: [], labels: [], today: null, error: '' });
   const fileInputRef = React.useRef(null);
+  const rootRef = React.useRef(null);
 
   const pendingRef = React.useRef(null);
   const savingRef = React.useRef(false);
@@ -72,6 +100,8 @@ export function PlanBoard({ t }) {
   const flushRef = React.useRef(null);
   const undoRef = React.useRef([]);
   const redoRef = React.useRef([]);
+  const todoStateRef = React.useRef(todos);
+  todoStateRef.current = todos;
   const tRef = React.useRef(t);
   tRef.current = t;
 
@@ -191,6 +221,25 @@ export function PlanBoard({ t }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editor, planEditor, conflict]);
 
+  React.useEffect(() => {
+    const onChange = () => {
+      if (document.fullscreenElement === rootRef.current) setExpanded(true);
+      else if (!document.fullscreenElement) setExpanded(false);
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  React.useEffect(() => {
+    if (!expanded) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape' || document.fullscreenElement || editor || planEditor || todoOpen) return;
+      setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded, editor, planEditor, todoOpen]);
+
   const state = snapshot?.state ?? null;
   const plans = state?.plans ?? [];
   const nodes = state?.nodes ?? [];
@@ -218,6 +267,22 @@ export function PlanBoard({ t }) {
     () => (editor ? nodes.filter((node) => node.planId === editor.node.planId) : []),
     [nodes, editor],
   );
+  const todoMap = React.useMemo(
+    () => new Map((todos.tasks || []).filter((task) => task && !task.deletedAt).map((task) => [task.id, task])),
+    [todos.tasks],
+  );
+  const activeTodos = React.useMemo(
+    () => (todos.tasks || []).filter((task) => task && !task.deletedAt && !task.completed),
+    [todos.tasks],
+  );
+  const linkedByTodo = React.useMemo(() => {
+    const map = new Map();
+    for (const node of nodes) {
+      if (node.todoId && !map.has(node.todoId)) map.set(node.todoId, node);
+    }
+    return map;
+  }, [nodes]);
+  const editorLinkedTodo = editor?.node?.todoId ? todoMap.get(editor.node.todoId) ?? null : null;
 
   function commit(updater, message, options = {}) {
     const current = snapshotRef.current;
@@ -248,6 +313,7 @@ export function PlanBoard({ t }) {
     syncHistory();
     const label = entry.label || tr(tRef.current, 'history.action');
     commit(() => entry.state, tr(tRef.current, 'toast.undone', { label }), { recordHistory: false });
+    syncLinkedDiff(current.state, entry.state);
   }
 
   function redo() {
@@ -259,6 +325,158 @@ export function PlanBoard({ t }) {
     syncHistory();
     const label = entry.label || tr(tRef.current, 'history.action');
     commit(() => entry.state, tr(tRef.current, 'toast.redone', { label }), { recordHistory: false });
+    syncLinkedDiff(current.state, entry.state);
+  }
+
+  function reconcileTodoTasks(taskList) {
+    const current = snapshotRef.current;
+    if (!current) return 0;
+    const byId = new Map(
+      (taskList || []).filter((task) => task && !task.deletedAt).map((task) => [task.id, task]),
+    );
+    const stamp = new Date().toISOString();
+    let changed = 0;
+    const nextNodes = current.state.nodes.map((node) => {
+      if (!node.todoId) return node;
+      const task = byId.get(node.todoId);
+      if (!task) return node;
+      const patch = {};
+      const title = cleanTodoTitle(task.title);
+      if (title && title !== node.title) patch.title = title;
+      const note = cleanTodoNote(task.note);
+      if (note !== node.note) patch.note = note;
+      const completed = Boolean(task.completed);
+      if (completed) {
+        if (node.status !== 'done') patch.status = 'done';
+        if (node.progress !== 100) patch.progress = 100;
+        if (!node.completedAt) patch.completedAt = task.completedAt || stamp;
+      } else {
+        if (node.status === 'done') {
+          patch.status = 'planned';
+          patch.progress = 0;
+        }
+        if (node.completedAt) patch.completedAt = null;
+      }
+      if (task.dueDate && task.dueDate !== node.date) patch.date = task.dueDate;
+      const time = task.dueTime || '';
+      if (time !== node.time) patch.time = time;
+      const priority = TODO_TO_NODE_PRIORITY[task.priority] || 'normal';
+      if (priority !== node.priority) patch.priority = priority;
+      if (Object.keys(patch).length === 0) return node;
+      changed += 1;
+      return { ...node, ...patch, updatedAt: stamp };
+    });
+    if (changed > 0) commit((previous) => ({ ...previous, nodes: nextNodes }), undefined, { recordHistory: false });
+    return changed;
+  }
+
+  const refreshTodos = React.useCallback(async (options = {}) => {
+    try {
+      const snapshot = await todoApi.snapshot();
+      const next = {
+        status: 'ready',
+        tasks: Array.isArray(snapshot.tasks) ? snapshot.tasks : [],
+        projects: Array.isArray(snapshot.projects) ? snapshot.projects : [],
+        labels: Array.isArray(snapshot.labels) ? snapshot.labels : [],
+        today: snapshot.today || localDateStr(new Date()),
+        error: '',
+      };
+      todoStateRef.current = next;
+      setTodos(next);
+      const changed = reconcileTodoTasks(next.tasks);
+      if (options.notify) {
+        notify(
+          changed > 0
+            ? tr(tRef.current, 'toast.todoSynced', { n: changed })
+            : tr(tRef.current, 'toast.todoUpToDate'),
+          'ok',
+        );
+      }
+      return next;
+    } catch (error) {
+      const next = {
+        ...todoStateRef.current,
+        status: 'error',
+        error: String(error?.message ?? error),
+      };
+      todoStateRef.current = next;
+      setTodos(next);
+      if (options.notify) {
+        notify(
+          tr(tRef.current, 'toast.todoUnavailable', { error: String(error?.message ?? error) }),
+          'error',
+        );
+      }
+      return null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    refreshTodos();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refreshTodos();
+    }, 30000);
+    const onFocus = () => refreshTodos();
+    const onVisibility = () => {
+      if (!document.hidden) refreshTodos();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refreshTodos]);
+
+  async function pushNodeToTodo(node, options = {}) {
+    if (!node?.todoId) return true;
+    try {
+      await todoApi.update(node.todoId, nodeToTodoPatch(node));
+      await todoApi.complete([node.todoId], node.status === 'done');
+      return true;
+    } catch (error) {
+      if (options.notify !== false) {
+        notify(
+          tr(tRef.current, 'toast.todoSyncFailed', { error: String(error?.message ?? error) }),
+          'error',
+        );
+      }
+      return false;
+    }
+  }
+
+  function syncLinkedDiff(previousState, nextState) {
+    const previousById = new Map(previousState.nodes.map((node) => [node.id, node]));
+    const changed = nextState.nodes.filter((node) => {
+      if (!node.todoId) return false;
+      const before = previousById.get(node.id);
+      if (!before || before.todoId !== node.todoId) return false;
+      return (
+        before.title !== node.title ||
+        before.note !== node.note ||
+        before.date !== node.date ||
+        before.time !== node.time ||
+        before.priority !== node.priority ||
+        before.status !== node.status
+      );
+    });
+    if (changed.length === 0) return;
+    Promise.all(changed.map((node) => pushNodeToTodo(node, { notify: false }))).then(() => refreshTodos());
+  }
+
+  async function createTodoForValues(values) {
+    const created = await todoApi.create({
+      title: values.title,
+      note: values.note ?? '',
+      dueDate: values.date || null,
+      dueTime: values.time || null,
+      priority: NODE_TO_TODO_PRIORITY[values.priority] ?? 'p3',
+    });
+    const task = created?.created?.[0];
+    if (!task?.id) throw new Error('待办创建失败');
+    if (values.status === 'done') await todoApi.complete([task.id], true);
+    return task.id;
   }
 
   function openNode(node) {
@@ -298,14 +516,51 @@ export function PlanBoard({ t }) {
     openNewNode({ parentId: node.id, date: node.date < today ? today : node.date });
   }
 
-  function saveNode(values) {
-    if (!editor) return;
+  async function saveNode(values, intent = { mode: 'keep' }) {
+    if (!editor) return false;
     const isNew = editor.mode === 'new';
+    const current = snapshotRef.current;
+    if (!current) return false;
+    const existing = isNew ? null : current.state.nodes.find((node) => node.id === values.id);
+    let todoId = existing?.todoId ?? values.todoId ?? null;
+    const mode = intent?.mode ?? 'keep';
+    try {
+      if (mode === 'unlink') {
+        todoId = null;
+      } else if (mode === 'create') {
+        todoId = await createTodoForValues(values);
+      } else if (mode === 'link') {
+        if (!intent.todoId) throw new Error(tr(tRef.current, 'todo.chooseFirst'));
+        todoId = intent.todoId;
+        await todoApi.update(todoId, nodeToTodoPatch(values));
+        await todoApi.complete([todoId], values.status === 'done');
+      } else if (todoId) {
+        // Best-effort push for an already linked node; local edits still save
+        // if the todo plugin is temporarily unavailable.
+        try {
+          await todoApi.update(todoId, nodeToTodoPatch(values));
+          await todoApi.complete([todoId], values.status === 'done');
+        } catch (error) {
+          notify(
+            tr(tRef.current, 'toast.todoSyncFailed', { error: String(error?.message ?? error) }),
+            'error',
+          );
+        }
+      }
+    } catch (error) {
+      notify(
+        tr(tRef.current, 'toast.todoActionFailed', { error: String(error?.message ?? error) }),
+        'error',
+      );
+      return false;
+    }
+
+    const nextValues = { ...values, todoId };
     const stamp = new Date().toISOString();
     commit((previous) => {
       if (isNew) {
         const created = {
-          ...values,
+          ...nextValues,
           id: makeId('n'),
           order: nextOrder(previous.nodes, values.planId),
           createdAt: stamp,
@@ -320,7 +575,7 @@ export function PlanBoard({ t }) {
           if (node.id !== values.id) return node;
           return {
             ...node,
-            ...values,
+            ...nextValues,
             updatedAt: stamp,
             progress: values.status === 'done' ? 100 : values.progress,
             completedAt: values.status === 'done' ? node.completedAt || stamp : null,
@@ -331,6 +586,8 @@ export function PlanBoard({ t }) {
     const targetPlan = values.planId;
     setEditor(null);
     if (targetPlan && targetPlan !== activePlanId) setActivePlanId(targetPlan);
+    if (todoId || mode !== 'none') refreshTodos();
+    return true;
   }
 
   function deleteNode(node) {
@@ -341,8 +598,19 @@ export function PlanBoard({ t }) {
     setEditor(null);
   }
 
-  function toggleDone(node) {
+  async function toggleDone(node) {
     const markingDone = node.status !== 'done';
+    if (node.todoId) {
+      try {
+        await todoApi.complete([node.todoId], markingDone);
+      } catch (error) {
+        notify(
+          tr(tRef.current, 'toast.todoSyncFailed', { error: String(error?.message ?? error) }),
+          'error',
+        );
+        return;
+      }
+    }
     const stamp = new Date().toISOString();
     commit(
       (previous) => ({
@@ -356,6 +624,7 @@ export function PlanBoard({ t }) {
       }),
       tr(t, markingDone ? 'toast.nodeToggledDone' : 'toast.nodeReopened'),
     );
+    if (node.todoId) refreshTodos();
   }
 
   function toggleCollapse(id) {
@@ -387,6 +656,12 @@ export function PlanBoard({ t }) {
     else if (movedCount > 1) messageKey = 'toast.nodesMoved';
     else messageKey = 'toast.nodeMoved';
     commit(() => result.state, tr(tRef.current, messageKey, { n: copied ? result.createdIds.length : movedCount }));
+    const linkedMoved = result.movedIds
+      .map((id) => result.state.nodes.find((node) => node.id === id))
+      .filter((node) => node && node.todoId);
+    if (linkedMoved.length > 0) {
+      Promise.all(linkedMoved.map((node) => pushNodeToTodo(node, { notify: false }))).then(() => refreshTodos());
+    }
     return result;
   }
 
@@ -446,6 +721,91 @@ export function PlanBoard({ t }) {
     );
     setPlanEditor(null);
     if (activePlanId === plan.id) setActivePlanId(null);
+  }
+
+  async function toggleExpanded() {
+    if (expanded) {
+      setExpanded(false);
+      try {
+        if (document.fullscreenElement === rootRef.current) await document.exitFullscreen();
+      } catch {
+        /* CSS overlay already closed */
+      }
+      return;
+    }
+    setExpanded(true);
+    setTodayCollapsed(true);
+    try {
+      if (rootRef.current?.requestFullscreen && !document.fullscreenElement) {
+        await rootRef.current.requestFullscreen();
+      }
+    } catch {
+      /* Native fullscreen can be blocked; the fixed overlay still fills the viewport. */
+    }
+  }
+
+  function importTodo(todo) {
+    const current = snapshotRef.current;
+    if (!current || !todo) return;
+    const existing = current.state.nodes.find((node) => node.todoId === todo.id);
+    if (existing) {
+      setTodoOpen(false);
+      openNode(existing);
+      return;
+    }
+    const stamp = new Date().toISOString();
+    const todoStateNow = todoStateRef.current;
+    const projectName =
+      (todo.projectId && todoStateNow.projects.find((project) => project.id === todo.projectId)?.name) || '';
+    const labelNames = (todo.labelIds || [])
+      .map((id) => todoStateNow.labels.find((label) => label.id === id)?.name)
+      .filter(Boolean);
+    const needsPlan = !activePlan;
+    const planId = activePlan?.id ?? makeId('p');
+    const order = nextOrder(current.state.nodes, planId);
+    const nodeValues = {
+      id: makeId('n'),
+      planId,
+      parentId: null,
+      title: cleanTodoTitle(todo.title),
+      date: todo.dueDate || today,
+      time: todo.dueTime || '',
+      status: todo.completed ? 'done' : 'planned',
+      priority: TODO_TO_NODE_PRIORITY[todo.priority] || 'normal',
+      progress: todo.completed ? 100 : 0,
+      estimate: 0,
+      branchLabel: projectName.slice(0, LIMITS.branchLabel),
+      tags: labelNames.slice(0, LIMITS.tags),
+      note: cleanTodoNote(todo.note),
+      todoId: todo.id,
+      order,
+      createdAt: stamp,
+      updatedAt: stamp,
+      completedAt: todo.completed ? todo.completedAt || stamp : null,
+    };
+    commit(
+      (previous) => ({
+        ...previous,
+        plans: needsPlan
+          ? [
+              ...previous.plans,
+              {
+                id: planId,
+                title: tr(tRef.current, 'todo.importPlanTitle'),
+                description: tr(tRef.current, 'todo.importPlanDesc'),
+                color: 'sky',
+                isDemo: false,
+                createdAt: stamp,
+                updatedAt: stamp,
+              },
+            ]
+          : previous.plans,
+        nodes: [...previous.nodes, nodeValues],
+      }),
+      tr(tRef.current, 'toast.todoImported', { title: todo.title }),
+    );
+    if (needsPlan) setActivePlanId(planId);
+    setTodoOpen(false);
   }
 
   function exportBackup() {
@@ -561,7 +921,7 @@ export function PlanBoard({ t }) {
   }
 
   return (
-    <div className="pb-root">
+    <div ref={rootRef} className={`pb-root${expanded ? ' is-expanded' : ''}`}>
       <header className="pb-header">
         <div className="pb-brand">
           <BrandMark size={38} />
@@ -570,7 +930,7 @@ export function PlanBoard({ t }) {
               <span>PLAN BOARD</span>
               <i>//</i>
               <span>BRANCHLINE</span>
-              <em>v0.3</em>
+              <em>v0.4</em>
             </div>
             <h1>
               {tr(t, 'app.title')}
@@ -599,6 +959,15 @@ export function PlanBoard({ t }) {
               aria-label={tr(t, 'history.redo')}
             >
               <Icon name="redo" size={15} />
+            </button>
+            <button
+              type="button"
+              className="pb-iconbtn pb-iconbtn--bordered pb-history__expand"
+              onClick={toggleExpanded}
+              title={tr(t, expanded ? 'app.restore' : 'app.expand')}
+              aria-label={tr(t, expanded ? 'app.restore' : 'app.expand')}
+            >
+              <Icon name={expanded ? 'minimize' : 'maximize'} size={15} />
             </button>
           </div>
           <span className="pb-header__divider" aria-hidden="true" />
@@ -666,6 +1035,18 @@ export function PlanBoard({ t }) {
           })}
         </div>
         <div className="pb-plans__actions">
+          <button
+            type="button"
+            className="pb-btn pb-btn--soft pb-btn--small"
+            onClick={() => {
+              setTodoOpen(true);
+              refreshTodos();
+            }}
+            title={tr(t, 'todo.buttonTitle')}
+          >
+            <Icon name="todo" size={14} />
+            {tr(t, 'todo.button', { n: activeTodos.length })}
+          </button>
           {activePlan ? (
             <button type="button" className="pb-iconbtn pb-iconbtn--bordered" onClick={openEditPlan} title={tr(t, 'plans.edit')} aria-label={tr(t, 'plans.edit')}>
               <Icon name="edit" size={14} />
@@ -691,6 +1072,8 @@ export function PlanBoard({ t }) {
             if (activePlan) openNewNode({ date: today });
             else openNewPlan();
           }}
+          compact={todayCollapsed}
+          onToggleCompact={() => setTodayCollapsed((value) => !value)}
         />
 
         {activePlan ? (
@@ -711,6 +1094,7 @@ export function PlanBoard({ t }) {
             onForkNode={forkNode}
             onToggleDone={toggleDone}
             onDropNodes={dropNodes}
+            todoMap={todoMap}
             onAddRoot={() => openNewNode({ date: today })}
           />
         ) : (
@@ -755,6 +1139,9 @@ export function PlanBoard({ t }) {
           mode={editor.mode}
           node={editor.node}
           nodes={editorNodes}
+          todoTasks={activeTodos}
+          linkedTodo={editorLinkedTodo}
+          todosAvailable={todos.status === 'ready'}
           onSave={saveNode}
           onDelete={deleteNode}
           onClose={() => setEditor(null)}
@@ -771,6 +1158,24 @@ export function PlanBoard({ t }) {
           onSave={savePlan}
           onDelete={deletePlan}
           onClose={() => setPlanEditor(null)}
+        />
+      ) : null}
+
+      {todoOpen ? (
+        <TodoPanel
+          t={t}
+          todos={todos}
+          tasks={activeTodos}
+          projects={todos.projects}
+          labels={todos.labels}
+          linkedByTodo={linkedByTodo}
+          onRefresh={() => refreshTodos({ notify: true })}
+          onImport={importTodo}
+          onLocate={(node) => {
+            setTodoOpen(false);
+            openNode(node);
+          }}
+          onClose={() => setTodoOpen(false)}
         />
       ) : null}
 

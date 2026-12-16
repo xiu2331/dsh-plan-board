@@ -105,6 +105,7 @@ export function applyNodeDrop(state, payload, options = {}) {
       parentId: nextParentId,
       title: appendCopySuffix(node.title, copySuffix),
       date,
+      todoId: null,
       order: maxOrder + 1 + index,
       createdAt: stamp,
       updatedAt: stamp,

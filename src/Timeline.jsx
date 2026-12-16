@@ -51,6 +51,7 @@ function NodeCard({
   dragSource,
   dropTarget,
   invalidTarget,
+  todo,
   onOpenNode,
   onForkNode,
   onToggleDone,
@@ -124,6 +125,14 @@ function NodeCard({
 
       <div className="pb-node__bottom">
         <span className="pb-node__id">#{item.id.slice(-4)}</span>
+        {item.todoId ? (
+          <span
+            className={`pb-node__todo${todo?.completed ? ' is-done' : ''}`}
+            title={todo ? tr(t, 'todo.nodeLinkedTitle', { title: todo.title }) : tr(t, 'todo.nodeLinkedMissing')}
+          >
+            <Icon name="link" size={10} />
+          </span>
+        ) : null}
         {item.priority === 'high' || item.priority === 'urgent' ? (
           <span className={`pb-node__prio pb-node__prio--${item.priority}`} title={tr(t, `priority.${item.priority}`)}>
             {item.priority === 'urgent' ? '!!!' : '!'}
@@ -217,6 +226,7 @@ export function Timeline(props) {
     onForkNode,
     onToggleDone,
     onDropNodes,
+    todoMap,
     onAddRoot,
   } = props;
   const scrollRef = React.useRef(null);
@@ -337,7 +347,29 @@ export function Timeline(props) {
     const scroller = scrollRef.current;
     if (!scroller) return undefined;
     const onWheel = (event) => {
-      if (dragRef.current) return;
+      if (dragRef.current) {
+        // While holding a block, the wheel pans the canvas so the user can
+        // reach off-screen lanes or dates without releasing the drag.
+        event.preventDefault();
+        const d = dragRef.current;
+        const deltaX = event.shiftKey
+          ? Math.abs(event.deltaX) > Math.abs(event.deltaY)
+            ? event.deltaX
+            : event.deltaY
+          : event.deltaX;
+        const deltaY = event.shiftKey ? 0 : event.deltaY;
+        scroller.scrollLeft += deltaX;
+        scroller.scrollTop += deltaY;
+        autoCenteredRef.current = false;
+        if (d.started) {
+          const preview = buildPreview(d);
+          if (preview) {
+            d.preview = preview;
+            setDrag(preview);
+          }
+        }
+        return;
+      }
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
@@ -894,6 +926,7 @@ export function Timeline(props) {
                 dragSource={Boolean(drag && drag.mode === 'move' && drag.sourceIds.includes(item.id))}
                 dropTarget={Boolean(drag && drag.valid && drag.targetId === item.id)}
                 invalidTarget={Boolean(drag && !drag.valid && drag.hoverTargetId === item.id)}
+                todo={todoMap ? todoMap.get(item.todoId) ?? null : null}
               />
             ))}
 

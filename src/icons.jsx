@@ -106,6 +106,29 @@ const PATHS = {
       <path d="M19.5 11.5h-9.2a5.2 5.2 0 0 0 0 10.4H14" />
     </>
   ),
+  chevronUp: () => <path d="M6 14.5l6-6 6 6" />,
+  link: () => (
+    <>
+      <path d="M10.2 13.8a4 4 0 0 0 5.7 0l2.4-2.4a4 4 0 0 0-5.7-5.7l-1.2 1.2" />
+      <path d="M13.8 10.2a4 4 0 0 0-5.7 0l-2.4 2.4a4 4 0 0 0 5.7 5.7l1.2-1.2" />
+    </>
+  ),
+  todo: () => (
+    <>
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <path d="M8 9.5l1.8 1.8L13 7.8M13.2 10.2H16M8 15.2h2M13.2 15.2H16" />
+    </>
+  ),
+  maximize: () => (
+    <>
+      <path d="M9 4H4v5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+    </>
+  ),
+  minimize: () => (
+    <>
+      <path d="M4 9h5V4M20 9h-5V4M15 20v-5h5M9 20v-5H4" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16, strokeWidth = 1.7, className = '' }) {

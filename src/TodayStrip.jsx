@@ -6,7 +6,7 @@ import { overdueNodes } from './layout.js';
 
 const PRIORITY_WEIGHT = { urgent: 3, high: 2, normal: 1, low: 0 };
 
-export function TodayStrip({ t, now, today, nodes, planMap, onOpen, onToggle, onAdd }) {
+export function TodayStrip({ t, now, today, nodes, planMap, onOpen, onToggle, onAdd, compact, onToggleCompact }) {
   const date = parseDateStr(today) ?? now;
   const dayNumber = date.getDate();
   const month = date.getMonth() + 1;
@@ -25,6 +25,110 @@ export function TodayStrip({ t, now, today, nodes, planMap, onOpen, onToggle, on
   const done = tasks.filter((node) => node.status === 'done').length;
   const percent = tasks.length === 0 ? 0 : Math.round((done / tasks.length) * 100);
   const overdue = overdueNodes(nodes, today).length;
+
+  if (compact) {
+    return (
+      <section className="pb-today pb-today--compact" aria-label={tr(t, 'today.kicker')}>
+        <div className="pb-today__date pb-today__date--compact">
+          <div className="pb-today__kicker">
+            <span className="pb-today__kickerDot" />
+            {tr(t, 'today.kicker')}
+            <span className="pb-dim">// {today}</span>
+          </div>
+          <div className="pb-today__compactDate">
+            <strong>{weekday}</strong>
+            <span>{tr(t, 'date.monthDay', { m: month, d: dayNumber })}</span>
+          </div>
+        </div>
+        <div className="pb-today__meter pb-today__meter--compact">
+          <div
+            className={`pb-ring pb-ring--sm${tasks.length > 0 && done === tasks.length ? ' is-complete' : ''}`}
+            style={{ '--deg': `${percent * 3.6}deg` }}
+            aria-hidden="true"
+          >
+            <div className="pb-ring__inner">
+              <b>{percent}%</b>
+            </div>
+          </div>
+          <div className="pb-today__meterText">
+            <strong>{tr(t, 'today.doneOf', { done, total: tasks.length })}</strong>
+            {overdue > 0 ? (
+              <span className="pb-today__overdue">
+                <Icon name="warning" size={11} />
+                {tr(t, 'today.overdue', { n: overdue })}
+              </span>
+            ) : (
+              <span className="pb-today__allclear">
+                <Icon name="check" size={11} />
+                {tr(t, 'today.clear')}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="pb-today__compactAgenda">
+          <div className="pb-today__agendaHead">
+            <span className="pb-label">{tr(t, 'tree.title')} / TODAY</span>
+            <span className="pb-countpill">{tasks.length}</span>
+          </div>
+          {tasks.length === 0 ? (
+            <div className="pb-today__compactEmpty">
+              <span>{tr(t, 'today.noTasks')}</span>
+              <button type="button" className="pb-todaypill__add" onClick={onAdd}>
+                <Icon name="plus" size={12} />
+                {tr(t, 'today.add')}
+              </button>
+            </div>
+          ) : (
+            <div className="pb-today__compactCards">
+              {tasks.map((node) => {
+                const isDone = node.status === 'done';
+                return (
+                  <div
+                    key={node.id}
+                    className={`pb-todaypill${isDone ? ' is-done' : ''}${node.status === 'active' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={tr(t, 'node.openAria', { title: node.title })}
+                    onClick={() => onOpen(node)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        onOpen(node);
+                      }
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className={`pb-check pb-check--sm${isDone ? ' is-checked' : ''}`}
+                      aria-label={tr(t, isDone ? 'node.toggleReopen' : 'node.toggleDone')}
+                      aria-pressed={isDone}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onToggle(node);
+                      }}
+                    >
+                      {isDone ? <Icon name="check" size={11} strokeWidth={2.4} /> : null}
+                    </button>
+                    <span className="pb-todaypill__title">{node.title}</span>
+                    <small>{node.time || '--:--'}</small>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className="pb-today__toggle"
+          onClick={onToggleCompact}
+          title={tr(t, 'today.expand')}
+          aria-label={tr(t, 'today.expand')}
+        >
+          <Icon name="chevronDown" size={15} />
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="pb-today" aria-label={tr(t, 'today.kicker')}>
@@ -75,6 +179,15 @@ export function TodayStrip({ t, now, today, nodes, planMap, onOpen, onToggle, on
           <span className="pb-label">{tr(t, 'tree.title')} / TODAY</span>
           <span className="pb-countpill">{tasks.length}</span>
           <span className="pb-today__hint">{tr(t, 'today.hint')}</span>
+          <button
+            type="button"
+            className="pb-today__collapseBtn"
+            onClick={onToggleCompact}
+            title={tr(t, 'today.collapse')}
+            aria-label={tr(t, 'today.collapse')}
+          >
+            <Icon name="chevronUp" size={14} />
+          </button>
         </div>
         {tasks.length === 0 ? (
           <div className="pb-today__empty">
